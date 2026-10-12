@@ -146,6 +146,7 @@ pub fn validateAndRemapInterns(
                                 sortAttrPos(attr_pos[pos_start .. pos_start + pos_count]);
                             }
                         },
+                        .attrs_new_dyn_pos => try boundedRange(encoding.readU32(code, ip + 1), 1, attr_pos.len, debug),
                         .thunk_defer => {
                             const capture_count: u32 = encoding.readU16(code, ip + 9);
                             const capture_start = encoding.readU32(code, ip + 5);
@@ -161,6 +162,7 @@ pub fn validateAndRemapInterns(
                             comptime_op != .attrs_new_named and
                             comptime_op != .attrs_new_named_pos_srt and
                             comptime_op != .attrs_new_named_pos and
+                            comptime_op != .attrs_new_dyn_pos and
                             comptime_op != .thunk_defer);
                     }
                     var off = ip + 1;

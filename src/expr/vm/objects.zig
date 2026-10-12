@@ -52,6 +52,19 @@ noinline fn lookupOrBuildMergePlanCold(self: *VM, left_shape: types.ShapeId, rig
     return plan_id;
 }
 
+/// One dynamic-key pair whose entry keeps `pos`. A null key gives `{ }`.
+pub fn buildDynamicAttr(self: *VM, pos: heap_mod.SourcePos) !void {
+    const start = self.sp - 2;
+    const key = self.stack[start];
+    if (key.isHeapString()) self.stack[start] = Value.string(try vm_strings.stringNameId(self, key));
+    var position = [_]heap_mod.AttrPosEntry{.{ .name = undefined, .pos = pos }};
+    const keyed = self.stack[start].kind() == .string;
+    if (keyed) position[0].name = self.stack[start].asInternId();
+    const id = try self.heap.addAttrsFromStackPairsSorted(self.stack[start..self.sp], if (keyed) &position else &.{});
+    self.sp = start;
+    try stack.push(self, Value.attrs(id));
+}
+
 /// `attrs_new_named*`: entries are compile-time sorted by interned name and
 /// duplicate-free — skip the construction sort and look up the canonical shape
 /// via the per-worker L1 cache (zero atomics, zero `ShapeTable.entries` chase).
