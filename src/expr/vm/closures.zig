@@ -199,17 +199,17 @@ pub fn calleeForcesArg(self: *VM, callee: Value) bool {
                     const fslot = self.registry.slot(fcl.chunk_id) orelse return false;
                     return fslot.strict_param;
                 }
-                if (f.isBuiltin()) return rt_builtins.strictArity1(@enumFromInt(f.asBuiltinId()));
+                if (f.isBuiltin()) return rt_builtins.strictArity1(@fromBackingInt(@intCast(f.asBuiltinId())));
             }
         }
         return false;
     }
     if (callee.isBuiltin()) {
-        return rt_builtins.strictArity1(@enumFromInt(callee.asBuiltinId()));
+        return rt_builtins.strictArity1(@fromBackingInt(@intCast(callee.asBuiltinId())));
     }
     if (callee.isBuiltinClosure()) {
         const bc = self.heap.getBuiltinClosure(callee.asObjectId()) catch return false;
-        const bid: rt_builtins.BuiltinId = @enumFromInt(bc.builtin_id);
+        const bid: rt_builtins.BuiltinId = @fromBackingInt(@intCast(bc.builtin_id));
         if (bc.args.len + 1 != rt_builtins.arity(bid)) return false;
         if (!rt_builtins.strictLastArg(bid)) return false;
         for (bc.args) |a| {
@@ -685,7 +685,7 @@ pub fn doCallN(self: *VM, n: u16) !void {
     // stack at [base, base+n) — precise GC roots — for the call's duration.
     if (callee.isBuiltin()) {
         const builtin_id = callee.asBuiltinId();
-        if (n <= rt_builtins.arity(@enumFromInt(builtin_id))) {
+        if (n <= rt_builtins.arity(@fromBackingInt(@intCast(builtin_id)))) {
             const result = try access.applyBuiltin(self, builtin_id, self.stack[base .. base + n]);
             self.sp = base - 1;
             try stack.push(self, result);
@@ -726,7 +726,7 @@ pub fn doTailCallN(self: *VM, n: u16) !void {
     // one-arg-at-a-time fold and its throwaway partials.
     if (callee.isBuiltin()) {
         const builtin_id = callee.asBuiltinId();
-        if (n <= rt_builtins.arity(@enumFromInt(builtin_id))) {
+        if (n <= rt_builtins.arity(@fromBackingInt(@intCast(builtin_id)))) {
             const result = try access.applyBuiltin(self, builtin_id, self.stack[base .. base + n]);
             self.sp = base - 1;
             try stack.push(self, result);
@@ -816,7 +816,7 @@ pub fn callValue2(self: *VM, callee: Value, arg0: Value, arg1: Value) !Value {
         return Value.partialApp(id);
     } else if (callee.isBuiltin()) {
         const builtin_id = callee.asBuiltinId();
-        if (rt_builtins.arity(@enumFromInt(builtin_id)) >= 2) {
+        if (rt_builtins.arity(@fromBackingInt(@intCast(builtin_id))) >= 2) {
             return access.applyBuiltin(self, builtin_id, &.{ arg0, arg1 });
         }
     }

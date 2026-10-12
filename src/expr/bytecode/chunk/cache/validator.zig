@@ -73,7 +73,7 @@ pub fn validateAndRemapInterns(
     while (ip < code.len) {
         const op_byte = code[ip];
         if (op_byte >= opcode_mod.count) return corruptAt(@src(), debug);
-        const op: opcode_mod.OpCode = @enumFromInt(op_byte);
+        const op: opcode_mod.OpCode = @fromBackingInt(@intCast(op_byte));
         switch (op) {
             inline else => |comptime_op| {
                 @setEvalBranchQuota(20_000);
@@ -309,7 +309,7 @@ fn fixNamedSortedOrder(code: []u8, ip: usize, unsorted_op: opcode_mod.OpCode, na
     var i: usize = 1;
     while (i < names.len) : (i += 1) {
         if (names[i - 1] >= names[i]) {
-            code[ip] = @intFromEnum(unsorted_op);
+            code[ip] = @backingInt(unsorted_op);
             return;
         }
     }

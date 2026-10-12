@@ -63,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
     // Release builds attribute large mappings for `--mem-report` and back
     // them with explicit huge pages when `--hugetlb` engages.
     var large = process_support.LargeAllocator.init(init.gpa);
-    const allocator = if (comptime builtin.mode == .Debug) debug_gpa.allocator() else large.allocator();
+    const allocator = if (comptime builtin.mode == .debug) debug_gpa.allocator() else large.allocator();
     const process: cli.ProcessContext = .{
         .allocator = allocator,
         .memory_backing = large.hugePolicy(),
