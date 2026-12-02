@@ -50,12 +50,12 @@ const ChunkRegistry = bytecode.chunk.ChunkRegistry;
 const InternTable = runtime.intern.InternTable;
 const NameTree = bytecode.NameTree;
 const inc_rt = runtime.incremental;
+const pageSize = std.heap.pageSize;
 
-const page_size: usize = std.heap.page_size_min;
 const magic: [4]u8 = "FIXI".*;
 const footer_magic: [4]u8 = "END!".*;
 pub const checksum_seed: u64 = 0x1a6e_c4ec;
-const format_version: u32 = 18;
+const format_version: u32 = 19;
 
 pub const BaseSegLayout = struct {
     present: bool = false,
@@ -110,6 +110,7 @@ pub const Error = error{ ImageMismatch, ImageCorrupt, Unpersistable, Unpersistab
 const FileHeader = extern struct {
     magic: [4]u8,
     version: u32,
+    page_size: u32,
     cookie: u64,
     file_size: u64,
     meta_offset: u64,
@@ -123,7 +124,7 @@ const FileFooter = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FileHeader) == 48);
+    std.debug.assert(@sizeOf(FileHeader) == 56);
     std.debug.assert(@sizeOf(FileFooter) == 16);
 }
 
@@ -139,7 +140,7 @@ pub fn readHeaderCookie(path: []const u8) ?u64 {
     const dst = std.mem.asBytes(&hdr);
     const r = c.pread(fd, dst.ptr, dst.len, 0);
     if (r != dst.len) return null;
-    if (!std.mem.eql(u8, &hdr.magic, &magic) or hdr.version != format_version) return null;
+    if (!std.mem.eql(u8, &hdr.magic, &magic) or hdr.version != format_version or hdr.page_size != pageSize()) return null;
     return hdr.cookie;
 }
 
@@ -216,11 +217,11 @@ pub const MetaIn = struct {
 /// Direct file writer for page-aligned bulk sections with sparse hole skipping.
 const SectionWriter = struct {
     fd: c_int,
-    pos: u64 = page_size,
+    pos: u64,
 
     fn init(fd: c_int) !SectionWriter {
-        if (c.lseek(fd, @intCast(page_size), seek_set) < 0) return error.ImageWriteFailed;
-        return .{ .fd = fd, .pos = page_size };
+        if (c.lseek(fd, @intCast(pageSize()), seek_set) < 0) return error.ImageWriteFailed;
+        return .{ .fd = fd, .pos = pageSize() };
     }
 
     fn seekTo(self: *SectionWriter, target: u64) !void {
@@ -230,7 +231,7 @@ const SectionWriter = struct {
     }
 
     fn alignPage(self: *SectionWriter) !void {
-        const aligned = std.mem.alignForward(u64, self.pos, page_size);
+        const aligned = std.mem.alignForward(u64, self.pos, pageSize());
         try self.seekTo(aligned);
     }
 
@@ -269,7 +270,7 @@ const SectionWriter = struct {
         var run_start: usize = 0;
         var in_run = false;
         while (off < data.len) {
-            const chunk_len = @min(page_size, data.len - off);
+            const chunk_len = @min(pageSize(), data.len - off);
             const chunk = data[off..][0..chunk_len];
             if (isAllZero(chunk)) {
                 if (in_run) {
@@ -287,7 +288,7 @@ const SectionWriter = struct {
             try self.seekTo(start + run_start);
             try self.writeAllRaw(data[run_start..data.len]);
         }
-        try self.seekTo(start + std.mem.alignForward(u64, data.len, page_size));
+        try self.seekTo(start + std.mem.alignForward(u64, data.len, pageSize()));
         return start;
     }
 
@@ -313,7 +314,7 @@ const SectionWriter = struct {
         var run_start: usize = 0;
         var in_run = false;
         while (off < data.len) {
-            const chunk_len = @min(page_size, data.len - off);
+            const chunk_len = @min(pageSize(), data.len - off);
             const slot_lo = off / @sizeOf(T);
             const slot_hi = @min(items.len, (off + chunk_len + @sizeOf(T) - 1) / @sizeOf(T));
             var all_free = true;
@@ -341,7 +342,7 @@ const SectionWriter = struct {
             try self.seekTo(start + run_start);
             try self.writeAllRaw(data[run_start..data.len]);
         }
-        try self.seekTo(start + std.mem.alignForward(u64, data.len, page_size));
+        try self.seekTo(start + std.mem.alignForward(u64, data.len, pageSize()));
         return start;
     }
 
@@ -360,9 +361,10 @@ const SectionWriter = struct {
         var off: usize = 0;
         var run_start: usize = 0;
         var in_run = false;
-        var page_buf: [page_size]u8 = undefined;
+        var page_storage: [std.heap.page_size_max]u8 = undefined;
+        const page_buf = page_storage[0..pageSize()];
         while (off < data.len) {
-            const chunk_len = @min(page_size, data.len - off);
+            const chunk_len = @min(pageSize(), data.len - off);
             const slot_lo = off / @sizeOf(Object);
             const slot_hi = @min(items.len, (off + chunk_len + @sizeOf(Object) - 1) / @sizeOf(Object));
             var all_free = true;
@@ -418,7 +420,7 @@ const SectionWriter = struct {
             try self.seekTo(start + run_start);
             try self.writeAllRaw(data[run_start..data.len]);
         }
-        try self.seekTo(start + std.mem.alignForward(u64, data.len, page_size));
+        try self.seekTo(start + std.mem.alignForward(u64, data.len, pageSize()));
         return start;
     }
 };
@@ -438,7 +440,7 @@ fn isAllZero(bytes: []const u8) bool {
 fn mappedSlice(comptime T: type, mapped: []u8, off: u64, count: usize) Error![]T {
     if (count == 0) return &.{};
     const byte_len = count * @sizeOf(T);
-    if (off % page_size != 0 or off > mapped.len or byte_len > mapped.len - @as(usize, @intCast(off)))
+    if (off % pageSize() != 0 or off > mapped.len or byte_len > mapped.len - @as(usize, @intCast(off)))
         return error.ImageCorrupt;
     const ptr: [*]T = @ptrCast(@alignCast(mapped[@intCast(off)..].ptr));
     return ptr[0..count];
@@ -446,7 +448,7 @@ fn mappedSlice(comptime T: type, mapped: []u8, off: u64, count: usize) Error![]T
 
 fn mappedBytes(mapped: []const u8, off: u64, byte_len: usize) Error![]const u8 {
     if (byte_len == 0) return &.{};
-    if (off % page_size != 0 or off > mapped.len or byte_len > mapped.len - @as(usize, @intCast(off)))
+    if (off % pageSize() != 0 or off > mapped.len or byte_len > mapped.len - @as(usize, @intCast(off)))
         return error.ImageCorrupt;
     return mapped[@intCast(off)..][0..byte_len];
 }
@@ -570,6 +572,7 @@ fn writeImageFile(engine: *Engine, tmp_path: [:0]const u8, path: [:0]const u8, k
         const header: FileHeader = .{
             .magic = magic,
             .version = format_version,
+            .page_size = @intCast(pageSize()),
             .cookie = cookie,
             .file_size = total_size,
             .meta_offset = meta_offset,
@@ -1312,7 +1315,7 @@ fn writeHeap(
 /// Write a synthesized dense array `[0, n)` coalescing consecutive non-zero
 /// 4 KB pages into large `run_buf` writes while skipping all-zero pages as
 /// sparse holes (works for any `@sizeOf(T)`, with a direct typed fast path
-/// when `page_size % @sizeOf(T) == 0`).
+/// when `page size % @sizeOf(T) == 0`).
 fn writeSparseGenerated(
     sw: *SectionWriter,
     run_buf: []u8,
@@ -1322,23 +1325,23 @@ fn writeSparseGenerated(
     comptime fillElem: fn (@TypeOf(ctx), u32) T,
 ) !u64 {
     if (n == 0) return 0;
-    std.debug.assert(run_buf.len >= page_size and run_buf.len % page_size == 0);
+    std.debug.assert(run_buf.len >= pageSize() and run_buf.len % pageSize() == 0);
     try sw.alignPage();
     const start = sw.pos;
     var page_off: u64 = 0;
     var run_start_off: u64 = 0;
     var run_len: usize = 0;
 
-    if (comptime page_size % @sizeOf(T) == 0) {
-        const per_page: u32 = @intCast(page_size / @sizeOf(T));
+    if (pageSize() % @sizeOf(T) == 0) {
+        const per_page: u32 = @intCast(pageSize() / @sizeOf(T));
         var i: u32 = 0;
         while (i < n) {
             const take: u32 = @min(per_page, n - i);
-            const dst_bytes = run_buf[run_len..][0..page_size];
+            const dst_bytes = run_buf[run_len..][0..pageSize()];
             const dst_elems: [*]T = @ptrCast(@alignCast(dst_bytes.ptr));
             var k: u32 = 0;
             while (k < take) : (k += 1) dst_elems[k] = fillElem(ctx, i + k);
-            if (take < per_page) @memset(dst_bytes[@as(usize, take) * @sizeOf(T) .. page_size], 0);
+            if (take < per_page) @memset(dst_bytes[@as(usize, take) * @sizeOf(T) .. pageSize()], 0);
             if (isAllZero(dst_bytes)) {
                 if (run_len != 0) {
                     try sw.seekTo(start + run_start_off);
@@ -1347,30 +1350,32 @@ fn writeSparseGenerated(
                 }
             } else {
                 if (run_len == 0) run_start_off = page_off;
-                run_len += page_size;
+                run_len += pageSize();
                 if (run_len == run_buf.len) {
                     try sw.seekTo(start + run_start_off);
                     try sw.writeAllRaw(run_buf[0..run_len]);
                     run_len = 0;
                 }
             }
-            page_off += page_size;
+            page_off += pageSize();
             i += take;
         }
     } else {
-        var page: [page_size]u8 = @splat(0);
+        var page_storage: [std.heap.page_size_max]u8 = undefined;
+        const page = page_storage[0..pageSize()];
+        @memset(page, 0);
         var in_page: usize = 0;
         var i: u32 = 0;
         while (i < n) : (i += 1) {
             const elem = fillElem(ctx, i);
             var bytes: []const u8 = std.mem.asBytes(&elem);
             while (bytes.len != 0) {
-                const take = @min(bytes.len, page_size - in_page);
+                const take = @min(bytes.len, pageSize() - in_page);
                 @memcpy(page[in_page..][0..take], bytes[0..take]);
                 in_page += take;
                 bytes = bytes[take..];
-                if (in_page == page_size) {
-                    if (isAllZero(&page)) {
+                if (in_page == pageSize()) {
+                    if (isAllZero(page)) {
                         if (run_len != 0) {
                             try sw.seekTo(start + run_start_off);
                             try sw.writeAllRaw(run_buf[0..run_len]);
@@ -1378,22 +1383,22 @@ fn writeSparseGenerated(
                         }
                     } else {
                         if (run_len == 0) run_start_off = page_off;
-                        @memcpy(run_buf[run_len..][0..page_size], &page);
-                        run_len += page_size;
+                        @memcpy(run_buf[run_len..][0..pageSize()], page);
+                        run_len += pageSize();
                         if (run_len == run_buf.len) {
                             try sw.seekTo(start + run_start_off);
                             try sw.writeAllRaw(run_buf[0..run_len]);
                             run_len = 0;
                         }
                     }
-                    @memset(&page, 0);
-                    page_off += page_size;
+                    @memset(page, 0);
+                    page_off += pageSize();
                     in_page = 0;
                 }
             }
         }
         if (in_page != 0) {
-            if (isAllZero(&page)) {
+            if (isAllZero(page)) {
                 if (run_len != 0) {
                     try sw.seekTo(start + run_start_off);
                     try sw.writeAllRaw(run_buf[0..run_len]);
@@ -1401,10 +1406,10 @@ fn writeSparseGenerated(
                 }
             } else {
                 if (run_len == 0) run_start_off = page_off;
-                @memcpy(run_buf[run_len..][0..page_size], &page);
-                run_len += page_size;
+                @memcpy(run_buf[run_len..][0..pageSize()], page);
+                run_len += pageSize();
             }
-            page_off += page_size;
+            page_off += pageSize();
         }
     }
     if (run_len != 0) {
@@ -1460,7 +1465,7 @@ fn writeIncremental(
     };
     const gctx: GenCtx = .{ .inc = inc, .free = free, .live_thunks = &live_thunks, .objects = objects };
 
-    const run_buf = try a.alignedAlloc(u8, .fromByteUnits(page_size), 64 * page_size);
+    const run_buf = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 64 * pageSize());
     defer a.free(run_buf);
 
     try meta.u32_(n);
@@ -1771,9 +1776,9 @@ pub fn load(engine: *Engine, io: std.Io, path: []const u8, key_text: []const u8)
     var header: FileHeader = undefined;
     @memcpy(std.mem.asBytes(&header), mapped[0..@sizeOf(FileHeader)]);
     if (!std.mem.eql(u8, &header.magic, &magic)) return .mismatch;
-    if (header.version != format_version) return .mismatch;
+    if (header.version != format_version or header.page_size != pageSize()) return .mismatch;
     if (header.file_size != size) return .mismatch;
-    if (header.meta_offset < page_size or header.meta_offset > size) return .mismatch;
+    if (header.meta_offset < pageSize() or header.meta_offset > size) return .mismatch;
     if (header.meta_len > size - header.meta_offset) return .mismatch;
     if (header.meta_offset + header.meta_len + @sizeOf(FileFooter) != size) return .mismatch;
 
@@ -1964,7 +1969,7 @@ fn readHeap(in: *MetaIn, heap: *ObjectHeap, fd: std.posix.fd_t, mapped: []u8, ba
     if (heap.objectCount() != 0) return error.ImageMismatch;
     try heap.mapObjectsFromFile(fd, objects_off, mapped.len, n);
     base.objects_count = n;
-    base.objects_mapped_bytes = if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(Object), page_size) else 0;
+    base.objects_mapped_bytes = if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(Object), pageSize()) else 0;
 
     inline for (heap_mod.range_stores, 0..) |row, si| {
         const store = &@field(heap, row.store);
@@ -1979,9 +1984,9 @@ fn readHeap(in: *MetaIn, heap: *ObjectHeap, fd: std.posix.fd_t, mapped: []u8, ba
                 .present = true,
                 .mapped = is_mapped,
                 .len_slots = info.len_slots,
-                .p1_mapped_bytes = if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(row.Store.Elem), page_size) else 0,
+                .p1_mapped_bytes = if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(row.Store.Elem), pageSize()) else 0,
                 .p2_mapped_bytes = if (comptime row.Store.has_second)
-                    (if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(row.Store.Paired), page_size) else 0)
+                    (if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(row.Store.Paired), pageSize()) else 0)
                 else
                     0,
             };
@@ -2035,7 +2040,7 @@ fn readPlainSegments(
             .present = true,
             .mapped = is_mapped,
             .len_slots = info.len_slots,
-            .p1_mapped_bytes = if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(Store.Elem), page_size) else 0,
+            .p1_mapped_bytes = if (is_mapped and info.len_slots > 0) std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(Store.Elem), pageSize()) else 0,
             .p2_mapped_bytes = 0,
         };
     }
@@ -2083,12 +2088,12 @@ fn readIncremental(in: *MetaIn, heap: *ObjectHeap, fd: std.posix.fd_t, mapped: [
 
     base.inc_count = n;
     base.inc_mapped_bytes = .{
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), page_size) else 0,
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), page_size) else 0,
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), page_size) else 0,
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u32), page_size) else 0,
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(inc_rt.Saved), page_size) else 0,
-        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(inc_rt.EdgeRef), page_size) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), pageSize()) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), pageSize()) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u64), pageSize()) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(u32), pageSize()) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(inc_rt.Saved), pageSize()) else 0,
+        if (n > 0) std.mem.alignForward(usize, @as(usize, n) * @sizeOf(inc_rt.EdgeRef), pageSize()) else 0,
     };
     base.edges_seg = edges_seg;
     base.edges_len = total_edges;

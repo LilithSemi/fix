@@ -1,7 +1,7 @@
 //! Linux page-table dirty-page scanner for `MAP_PRIVATE` file mappings.
 //!
 //! Used by incremental heap-image delta saves to discover the exact set of
-//! 4 KB pages that have been copy-on-write dirtied since a base image was
+//! pages that have been copy-on-write dirtied since a base image was
 //! mapped, without faulting or reading any untouched or clean file pages.
 //!
 //! On Linux >= 6.7 this uses the `PAGEMAP_SCAN` ioctl (~20 us over a 3 GB VMA);
@@ -12,7 +12,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const page_size: usize = std.heap.page_size_min;
+pub const page_size_min: usize = std.heap.page_size_min;
 
 pub const PageRange = struct {
     /// Inclusive starting page index relative to the scanned region's base.
@@ -86,7 +86,7 @@ pub const Scanner = struct {
     pub fn scanDirtyCowPages(
         self: *Scanner,
         allocator: std.mem.Allocator,
-        base: [*]align(page_size) const u8,
+        base: [*]align(page_size_min) const u8,
         byte_len: usize,
         out: *std.ArrayListUnmanaged(PageRange),
     ) Error!void {
@@ -99,7 +99,7 @@ pub const Scanner = struct {
     pub fn scanPresentPages(
         self: *Scanner,
         allocator: std.mem.Allocator,
-        base: [*]align(page_size) const u8,
+        base: [*]align(page_size_min) const u8,
         byte_len: usize,
         out: *std.ArrayListUnmanaged(PageRange),
     ) Error!void {
@@ -109,13 +109,13 @@ pub const Scanner = struct {
     fn scanImpl(
         self: *Scanner,
         allocator: std.mem.Allocator,
-        base: [*]align(page_size) const u8,
+        base: [*]align(page_size_min) const u8,
         byte_len: usize,
         exclude_file: bool,
         out: *std.ArrayListUnmanaged(PageRange),
     ) Error!void {
         if (comptime builtin.os.tag != .linux) return error.Unsupported;
-        std.debug.assert(byte_len % page_size == 0);
+        std.debug.assert(byte_len % std.heap.pageSize() == 0);
         if (byte_len == 0) return;
 
         const start_addr: u64 = @intFromPtr(base);
@@ -125,7 +125,7 @@ pub const Scanner = struct {
             if (try self.scanWithIoctl(allocator, start_addr, end_addr, exclude_file, out)) return;
             self.use_ioctl = false;
         }
-        try self.scanWithPread(allocator, start_addr, byte_len / page_size, exclude_file, out);
+        try self.scanWithPread(allocator, start_addr, byte_len / std.heap.pageSize(), exclude_file, out);
     }
 
     fn appendRange(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(PageRange), start_page: usize, end_page: usize) Error!void {
@@ -176,8 +176,8 @@ pub const Scanner = struct {
             const count: usize = @intCast(rc);
             for (vec[0..count]) |r| {
                 if (r.start < base_addr or r.end > end_addr or r.end <= r.start) continue;
-                const p0: usize = @intCast((r.start - base_addr) / page_size);
-                const p1: usize = @intCast((r.end - base_addr) / page_size);
+                const p0: usize = @intCast((r.start - base_addr) / std.heap.pageSize());
+                const p1: usize = @intCast((r.end - base_addr) / std.heap.pageSize());
                 try appendRange(allocator, out, p0, p1);
             }
             if (arg.walk_end <= cur) break;
@@ -195,7 +195,7 @@ pub const Scanner = struct {
         out: *std.ArrayListUnmanaged(PageRange),
     ) Error!void {
         var buf: [4096]u64 = undefined;
-        const base_vpn: u64 = base_addr / page_size;
+        const base_vpn: u64 = base_addr / std.heap.pageSize();
         var page: usize = 0;
         while (page < total_pages) {
             const take = @min(buf.len, total_pages - page);
@@ -241,14 +241,16 @@ test "pagemap scanner distinguishes clean, sparse hole, and COW dirty pages" {
     var file = try tmp.dir.createFile(io, "sparse.bin", .{ .read = true, .truncate = true });
     defer file.close(io);
 
+    const page_size = std.heap.pageSize();
     const n_pages = 8;
     const total_len = n_pages * page_size;
-    var page_buf: [page_size]u8 = undefined;
+    var page_storage: [std.heap.page_size_max]u8 = undefined;
+    const page_buf = page_storage[0..page_size];
     // Write 4 data pages; leave pages 4..7 as sparse holes via ftruncate.
     var p: usize = 0;
     while (p < 4) : (p += 1) {
-        @memset(&page_buf, @intCast('A' + p));
-        const wr = linux.pwrite(file.handle, &page_buf, page_buf.len, @intCast(p * page_size));
+        @memset(page_buf, @intCast('A' + p));
+        const wr = linux.pwrite(file.handle, page_buf.ptr, page_buf.len, @intCast(p * page_size));
         try std.testing.expect(linux.errno(wr) == .SUCCESS and wr == page_buf.len);
     }
     std.debug.assert(linux.errno(linux.ftruncate(file.handle, @intCast(total_len))) == .SUCCESS);

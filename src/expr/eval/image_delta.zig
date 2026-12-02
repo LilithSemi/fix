@@ -41,7 +41,7 @@ const InternTable = runtime.intern.InternTable;
 const NameTree = bytecode.NameTree;
 const inc_rt = runtime.incremental;
 
-const page_size: usize = std.heap.page_size_min;
+const page_size_min: usize = std.heap.page_size_min;
 const delta_magic: [4]u8 = "FIXD".*;
 const delta_footer_magic: [4]u8 = "DEND".*;
 const delta_format_version: u32 = 4;
@@ -219,8 +219,8 @@ pub fn trySaveDelta(
 
     var last_checked: u64 = 0;
     for (dirty_pages.items) |pr| {
-        const byte_lo = pr.start_page * page_size;
-        const byte_hi = pr.end_page * page_size;
+        const byte_lo = pr.start_page * std.heap.pageSize();
+        const byte_hi = pr.end_page * std.heap.pageSize();
         const id_lo: u32 = @intCast(byte_lo / @sizeOf(Object));
         const id_hi: u32 = @intCast(@min(@as(usize, base.objects_count), (byte_hi + @sizeOf(Object) - 1) / @sizeOf(Object)));
         var id: u32 = @max(id_lo, @as(u32, @intCast(last_checked)));
@@ -404,7 +404,7 @@ fn writeMappedDiff(
     out: *image.MetaOut,
     scanner: *pagemap.Scanner,
     dirty_scratch: *std.ArrayListUnmanaged(pagemap.PageRange),
-    all_bytes: []align(page_size) const u8,
+    all_bytes: []align(page_size_min) const u8,
     mapped_bytes: usize,
     total_bytes: usize,
 ) !void {
@@ -419,7 +419,7 @@ fn writeMappedDiff(
         var pg = r.start_page;
         while (pg < r.end_page) : (pg += 1) {
             try out.u32_(@intCast(pg));
-            try out.put(all_bytes[pg * page_size ..][0..page_size]);
+            try out.put(all_bytes[pg * std.heap.pageSize() ..][0..std.heap.pageSize()]);
         }
     }
     const tail = if (total_bytes > mapped_bytes) all_bytes[mapped_bytes..total_bytes] else &.{};
@@ -428,7 +428,7 @@ fn writeMappedDiff(
 
 fn applyMappedDiff(
     in: *image.MetaIn,
-    dst: []align(page_size) u8,
+    dst: []align(page_size_min) u8,
     mapped_bytes: usize,
     total_bytes: usize,
 ) image.Error!void {
@@ -437,9 +437,9 @@ fn applyMappedDiff(
     var i: u32 = 0;
     while (i < page_count) : (i += 1) {
         const pg = try in.u32_();
-        const off = @as(usize, pg) * page_size;
-        if (off + page_size > mapped_bytes) return error.ImageCorrupt;
-        @memcpy(dst[off..][0..page_size], try in.take(page_size));
+        const off = @as(usize, pg) * std.heap.pageSize();
+        if (off + std.heap.pageSize() > mapped_bytes) return error.ImageCorrupt;
+        @memcpy(dst[off..][0..std.heap.pageSize()], try in.take(std.heap.pageSize()));
     }
     const tail = try in.bytes();
     const expected_tail: usize = if (total_bytes > mapped_bytes) total_bytes - mapped_bytes else 0;
@@ -514,10 +514,10 @@ fn writeDeferredDelta(
     }
     if (table.image_entries.len != 0) {
         pages_scratch.clearRetainingCapacity();
-        const byte_len = std.mem.alignForward(usize, table.image_entries.len * @sizeOf(std.atomic.Value(?*anyopaque)), page_size);
-        const ptr: [*]align(page_size) const u8 = @ptrCast(@alignCast(table.image_entries.ptr));
+        const byte_len = std.mem.alignForward(usize, table.image_entries.len * @sizeOf(std.atomic.Value(?*anyopaque)), std.heap.pageSize());
+        const ptr: [*]align(page_size_min) const u8 = @ptrCast(@alignCast(table.image_entries.ptr));
         try scanner.scanPresentPages(a, ptr, byte_len, pages_scratch);
-        const per_page = page_size / @sizeOf(usize);
+        const per_page = std.heap.pageSize() / @sizeOf(usize);
         for (pages_scratch.items) |pr| {
             const lo: usize = pr.start_page * per_page;
             const hi: usize = @min(table.image_entries.len, pr.end_page * per_page);
@@ -997,9 +997,9 @@ fn applyHeapDelta(in: *image.MetaIn, heap: *ObjectHeap, base: *const image.BaseL
     heap.shapes.noteImageLoaded();
 }
 
-fn sliceAsAlignedBytesMut(comptime T: type, s: []T, byte_len: usize) []align(page_size) u8 {
+fn sliceAsAlignedBytesMut(comptime T: type, s: []T, byte_len: usize) []align(page_size_min) u8 {
     std.debug.assert(byte_len <= s.len * @sizeOf(T));
-    const ptr: [*]align(page_size) u8 = @ptrCast(@alignCast(s.ptr));
+    const ptr: [*]align(page_size_min) u8 = @ptrCast(@alignCast(s.ptr));
     return ptr[0..byte_len];
 }
 

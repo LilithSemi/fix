@@ -467,8 +467,8 @@ pub const Tables = struct {
     pub fn mapSliceFromFile(comptime T: type, dst: []T, fd: std.posix.fd_t, file_offset: u64, file_size: usize, count: usize) !void {
         if (count == 0) return;
         if (count > dst.len) return error.InvalidMapping;
-        const map_len = std.mem.alignForward(usize, count * @sizeOf(T), std.heap.page_size_min);
-        if (file_offset % std.heap.page_size_min != 0 or file_offset + map_len > file_size)
+        const map_len = std.mem.alignForward(usize, count * @sizeOf(T), std.heap.pageSize());
+        if (file_offset % std.heap.pageSize() != 0 or file_offset + map_len > file_size)
             return error.InvalidMapping;
         const ptr: [*]align(std.heap.page_size_min) u8 = @ptrCast(@alignCast(dst.ptr));
         _ = std.posix.mmap(

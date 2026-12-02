@@ -216,7 +216,7 @@ pub fn StableSegments(comptime T: type, comptime params_in: anytype, comptime Vm
             const cap = segmentCapacity(segment);
             const p1_bytes = @as(usize, cap) * @sizeOf(T);
             const total_bytes = segmentBytes(segment);
-            return (p1_bytes % page_size_min == 0) and (total_bytes % page_size_min == 0);
+            return (p1_bytes % std.heap.pageSize() == 0) and (total_bytes % std.heap.pageSize() == 0);
         }
 
         /// Restore segment `info.segment` from a page-aligned file mapping (for
@@ -249,8 +249,8 @@ pub fn StableSegments(comptime T: type, comptime params_in: anytype, comptime Vm
                 errdefer std.posix.munmap(mem);
 
                 if (info.len_slots > 0) {
-                    const p1_map = std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(T), page_size_min);
-                    if (info.p1_off % page_size_min != 0 or info.p1_off + p1_map > mapped_file.len) return error.InvalidMapping;
+                    const p1_map = std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(T), std.heap.pageSize());
+                    if (info.p1_off % std.heap.pageSize() != 0 or info.p1_off + p1_map > mapped_file.len) return error.InvalidMapping;
                     _ = std.posix.mmap(
                         mem.ptr,
                         p1_map,
@@ -262,8 +262,8 @@ pub fn StableSegments(comptime T: type, comptime params_in: anytype, comptime Vm
 
                     if (comptime paired_enabled) {
                         const p2_base: [*]align(page_size_min) u8 = @alignCast(mem.ptr + @as(usize, cap) * @sizeOf(T));
-                        const p2_map = std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(Paired), page_size_min);
-                        if (info.p2_off % page_size_min != 0 or info.p2_off + p2_map > mapped_file.len) return error.InvalidMapping;
+                        const p2_map = std.mem.alignForward(usize, @as(usize, info.len_slots) * @sizeOf(Paired), std.heap.pageSize());
+                        if (info.p2_off % std.heap.pageSize() != 0 or info.p2_off + p2_map > mapped_file.len) return error.InvalidMapping;
                         _ = std.posix.mmap(
                             p2_base,
                             p2_map,
@@ -958,8 +958,8 @@ pub fn FlatStore(comptime T: type, comptime params_in: anytype, comptime Vma: ty
             if (self.cursor.load(.monotonic) != 0) return error.InvalidMapping;
             if (count_in > params.max_slots) return error.InvalidMapping;
             if (count_in == 0) return;
-            const map_len = std.mem.alignForward(usize, @as(usize, count_in) * @sizeOf(T), page_size_min);
-            if (file_offset % page_size_min != 0 or file_offset + map_len > file_size or map_len > byte_count)
+            const map_len = std.mem.alignForward(usize, @as(usize, count_in) * @sizeOf(T), std.heap.pageSize());
+            if (file_offset % std.heap.pageSize() != 0 or file_offset + map_len > file_size or map_len > byte_count)
                 return error.InvalidMapping;
             const dst: [*]align(page_size_min) u8 = @ptrCast(@alignCast(self.base));
             _ = std.posix.mmap(
