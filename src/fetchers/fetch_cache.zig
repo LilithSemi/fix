@@ -1240,7 +1240,15 @@ fn hostPathExists(io: std.Io, path: []const u8) !bool {
 fn localFetchPath(url: []const u8) ?[]const u8 {
     if (std.fs.path.isAbsolute(url)) return url;
     if (std.mem.startsWith(u8, url, "file://")) return url["file://".len..];
+    if (std.mem.startsWith(u8, url, "file:/")) return url["file:".len..];
     return null;
+}
+
+test "localFetchPath accepts file:/abs and file:///abs" {
+    try std.testing.expectEqualStrings("/a/b", localFetchPath("file:/a/b").?);
+    try std.testing.expectEqualStrings("/a/b", localFetchPath("file:///a/b").?);
+    try std.testing.expectEqualStrings("/a/b", localFetchPath("/a/b").?);
+    try std.testing.expect(localFetchPath("https://x/y") == null);
 }
 
 fn stripMercurialDirtySuffix(rev: []const u8) []const u8 {

@@ -180,6 +180,8 @@ All notable changes to `fix` are documented in this file.
 
 ### Fixed
 
+- `git+file:/abs/path` flake references and `fetchGit` URLs of the form
+  `file:/abs/path` (no `//`) now fetch the local repository.
 - Saving and resuming a heap image aborted on hosts whose memory page is
   larger than 4 KiB (64 KiB pages on some aarch64 Linux kernels). The image
   now lays out its sections with the real page size and records it in the
