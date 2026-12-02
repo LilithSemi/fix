@@ -5,6 +5,7 @@ const VM = @import("../context.zig").VM;
 const Value = @import("runtime").value.Value;
 const heap_mod = @import("runtime").heap;
 const FetchService = @import("fetchers").FetchService;
+const git_worktree = @import("fetchers").git_worktree;
 const derivation = @import("store").derivation;
 const path_ops = @import("runtime").paths;
 const flake_ref = @import("flake_ref.zig");
@@ -237,7 +238,11 @@ pub fn builtinGetFlake(self: *VM, arg: Value) !Value {
     defer vm_force.rootsEnd(self, gc_roots);
     const parsed = try builtinParseFlakeRef(self, ref_value);
     vm_force.rootKeep(self, parsed);
-    const source_info = try builtinFetchTree(self, parsed);
+    // `parsed` is still what `dir` is read from below, so the work tree spec
+    // only replaces what the tree is fetched from.
+    const work_tree = try workTreeSpec(self, abs_ref orelse ref, parsed);
+    if (work_tree) |spec| vm_force.rootKeep(self, spec);
+    const source_info = try builtinFetchTree(self, work_tree orelse parsed);
     vm_force.rootKeep(self, source_info);
     const out_path = try requiredStringAttr(self, source_info.asObjectId(), "outPath");
     defer self.allocator.free(out_path);
@@ -283,6 +288,62 @@ pub fn builtinGetFlake(self: *VM, arg: Value) !Value {
 
 fn isRelativePathRef(ref: []const u8) bool {
     return std.mem.eql(u8, ref, ".") or std.mem.startsWith(u8, ref, "./") or std.mem.startsWith(u8, ref, "../");
+}
+
+/// A bare local path flakeref at a git work tree root fetches as that work
+/// tree, which is what Nix does: tracked files with the contents they have on
+/// disk, and nothing untracked. Null keeps the plain directory copy.
+fn workTreeSpec(self: *VM, ref: []const u8, parsed: Value) !?Value {
+    const io = self.files.io orelse return null;
+
+    const id = parsed.asObjectId();
+    const type_value = try requiredStringAttr(self, id, "type");
+    defer self.allocator.free(type_value);
+
+    const locked = if (try optionalStringAttr(self, id, "narHash")) |hash| blk: {
+        self.allocator.free(hash);
+        break :blk true;
+    } else false;
+    if (git_worktree.keepsDirectoryCopy(ref, type_value, locked)) return null;
+
+    const path = try dupPathAttr(self, id, "path");
+    defer self.allocator.free(path);
+    if (!git_worktree.isSnapshotableRoot(self.allocator, io, path)) return null;
+
+    const url = try std.fmt.allocPrint(self.allocator, "file://{s}", .{path});
+    defer self.allocator.free(url);
+
+    var entries: std.ArrayListUnmanaged(heap_mod.AttrEntry) = .empty;
+    defer entries.deinit(self.allocator);
+    try appendString(self, &entries, "type", "git");
+    try appendString(self, &entries, "url", url);
+    // A rev or ref the query carried still selects the commit, so a pinned
+    // bare path keeps naming the tree it named before.
+    for ([_][]const u8{ "rev", "ref" }) |name| {
+        if (try optionalStringAttr(self, id, name)) |value| {
+            defer self.allocator.free(value);
+            try appendString(self, &entries, name, value);
+        }
+    }
+    if (try optionalBoolAttr(self, id, "submodules")) |on| {
+        try entries.append(self.allocator, .{
+            .name = try self.intern.intern("submodules"),
+            .value = Value.boolVal(on),
+        });
+    }
+    return Value.attrs(try self.heap.addAttrs(entries.items));
+}
+
+fn appendString(
+    self: *VM,
+    entries: *std.ArrayListUnmanaged(heap_mod.AttrEntry),
+    name: []const u8,
+    value: []const u8,
+) !void {
+    try entries.append(self.allocator, .{
+        .name = try self.intern.intern(name),
+        .value = Value.string(try self.intern.intern(value)),
+    });
 }
 
 /// Resolve a relative path ref to an absolute one against the process CWD.

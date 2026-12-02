@@ -188,6 +188,11 @@ All notable changes to `fix` are documented in this file.
 - Non-strict list rendering matches Nix more closely for single-use `let`
   bindings: `let x = 1 + 1; in [ x ]` prints `[ <CODE> ]` (an unforced thunk)
   instead of eagerly printing `[ 2 ]`.
+- A bare local path flakeref at the root of a git work tree now fetches that
+  work tree, the way Nix does: tracked files with the contents they have on
+  disk, and nothing untracked. An explicit `path:` ref keeps the plain
+  directory copy, and so do a locked input, whose `narHash` pins the hash of
+  that copy, and a path in no repository.
 
 ## [0.3.0] - 2026-08-02
 
