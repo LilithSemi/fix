@@ -470,7 +470,7 @@ out=$(
         sleep 0.4
         printf ':d (x: x) (y: y)\r'
         sleep 0.5
-        for _ in 1 2 3 4; do
+        for _ in 1 2 3; do
             printf 's'
             sleep 0.25
         done
