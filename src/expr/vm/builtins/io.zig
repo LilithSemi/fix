@@ -293,7 +293,7 @@ pub fn builtinFindFile(self: *VM, search_path_arg: Value, name_arg: Value) !Valu
 
     // Pure eval forbids `<...>` / NIX_PATH lookups, except the synthetic
     // `<nix/fetchurl.nix>` corepkgs file (not a real search-path entry).
-    if (!is_corepkgs) try purity.enforceNoSearchPath(self);
+    if (!is_corepkgs) try purity.enforceNoSearchPath(self, name);
 
     const path_id = try self.intern.intern("path");
     const prefix_id = try self.intern.intern("prefix");

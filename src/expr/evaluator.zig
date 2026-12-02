@@ -612,7 +612,10 @@ pub const Engine = struct {
     store: StoreState,
     /// Compiled-regex cache shared by every VM (`builtins.match`/`split`).
     regexes: regex_mod.PatternCache,
+    /// The `builtins` set for impure evaluation. `pure_builtins_value` is the
+    /// pure-mode set, which has no `currentSystem` or `currentTime`.
     builtins_value: ?Value,
+    pure_builtins_value: ?Value,
     /// Whether the final render observes lazy shells (only lazy-XML).
     /// Propagated to every VM via `initVm`; gates `thunk_shell`.
     /// Default false — the CLI sets it true only for `--xml`.
@@ -727,6 +730,7 @@ pub const Engine = struct {
             .store = store,
             .regexes = regex_mod.PatternCache.init(allocator),
             .builtins_value = null,
+            .pure_builtins_value = null,
             .observer = .{},
             .effects = effects_mod.Store.init(allocator),
             .vm_trace = null,
@@ -3855,15 +3859,23 @@ pub const Engine = struct {
     }
 
     fn ensureBuiltins(self: *Engine) !Value {
-        if (self.builtins_value) |value| return value;
+        const impure = self.builtins_value orelse try self.buildBuiltins(false);
+        if (!self.policy.pure_eval) return impure;
+        return self.pure_builtins_value orelse try self.buildBuiltins(true);
+    }
+
+    /// Builds one `builtins` set and stores it. Only the impure set is part of
+    /// a saved heap image. The pure set is built on first use after the image
+    /// loads, and `prepareEvaluations` does that before any worker needs it.
+    fn buildBuiltins(self: *Engine, pure: bool) !Value {
         // Create the shared `[]`/`{}` singletons as the heap's first objects,
         // before builtins allocate and before any worker arms the GC — so they
         // land below `bootstrap_end` and stay pinned for the eval's lifetime.
         try self.heap.ensureEmptySingletons();
         const nix_path = try self.sources.search_paths.toNixPath(self.allocator);
         defer self.allocator.free(nix_path);
-        const value = try builtins.buildAttrSet(&self.intern, &self.heap, nix_path, self.store.realization.store_dir);
-        self.builtins_value = value;
+        const value = try builtins.buildAttrSet(&self.intern, &self.heap, nix_path, self.store.realization.store_dir, pure);
+        if (pure) self.pure_builtins_value = value else self.builtins_value = value;
         return value;
     }
 
@@ -4016,6 +4028,7 @@ fn gcContext(ev: *Engine) gc_controller.Context {
         .realization = &ev.store.realization,
         .imports = &ev.sources.imports,
         .builtins_value = &ev.builtins_value,
+        .pure_builtins_value = &ev.pure_builtins_value,
         .env_map = ev.sources.env_map,
         // Unspawned helpers hold no roots and cannot mark or sweep: size each
         // collection to the live spawned worker count (frozen across STW by

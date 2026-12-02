@@ -89,6 +89,7 @@ fn destroy(engine: anytype) void {
     engine.registry.deinit();
     engine.intern.deinit();
     engine.builtins_value = null;
+    engine.pure_builtins_value = null;
     if (engine.image_base) |base| {
         engine.allocator.destroy(base);
         engine.image_base = null;

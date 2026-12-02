@@ -45,6 +45,7 @@ pub const Context = struct {
     realization: *RealizationStore,
     imports: *ImportRegistry,
     builtins_value: *?Value,
+    pure_builtins_value: *?Value,
     env_map: ?*const std.process.Environ.Map,
     worker_count: u8,
     gc_budget_bytes: ?u64,
@@ -393,6 +394,7 @@ fn constrainedMode(ev: Context) bool {
 /// Mark all GC roots into `tr` (without draining). See docs/gc.md.
 pub fn markRoots(ev: Context, tr: *gc.Tracer) void {
     if (ev.builtins_value.*) |b| tr.markValue(ev.heap, b);
+    if (ev.pure_builtins_value.*) |b| tr.markValue(ev.heap, b);
     // Caller-held external roots (repl scope bindings / last results —
     // values alive between evaluations with no VM holding them).
     for (ev.extra_roots.items) |v| tr.markValue(ev.heap, v);

@@ -41,10 +41,18 @@ pub fn enforceReadPath(self: *VM, path: []const u8) !void {
 }
 
 /// In pure eval, `<name>` / NIX_PATH search-path lookups are forbidden (a flake
-/// must not depend on channels or `$NIX_PATH`).
-pub fn enforceNoSearchPath(self: *VM) !void {
+/// must not depend on channels or `$NIX_PATH`). Nix has an empty search path
+/// here, so the failure is a catchable throw and `tryEval` handles it.
+pub fn enforceNoSearchPath(self: *VM, name: []const u8) !void {
     if (!self.policy.pure_eval) return;
-    return restrict(self, "'<...>' path / NIX_PATH lookups are not allowed in pure evaluation mode (use --impure to allow)", .{});
+    const message = try std.fmt.allocPrint(
+        self.allocator,
+        "file '{s}' was not found in the Nix search path in pure evaluation mode (use --impure to allow)",
+        .{name},
+    );
+    defer self.allocator.free(message);
+    try vm_trace.setErrorMessage(self, message);
+    return error.NixThrow;
 }
 
 /// True when `attrs` carries a field that content-locks a fetch.
@@ -62,13 +70,6 @@ pub fn attrsHaveLock(self: *VM, attrs: Value) bool {
 pub fn enforceFetchLocked(self: *VM, locked: bool) !void {
     if (!self.policy.pure_eval or locked) return;
     return restrict(self, "fetching without a pinned hash (narHash/rev/sha256) is not allowed in pure evaluation mode (use --impure to allow)", .{});
-}
-
-/// Backs the `pure_guarded` builtin wrapping `builtins.currentSystem` /
-/// `currentTime`: the constant in impure eval, an error under pure eval.
-pub fn guardedPureValue(self: *VM, value: Value) !Value {
-    if (!self.policy.pure_eval) return value;
-    return restrict(self, "'builtins.currentSystem'/'currentTime' is not available in pure evaluation mode; take 'system' as an output argument instead (use --impure to allow)", .{});
 }
 
 fn restrict(self: *VM, comptime fmt: []const u8, fmt_args: anytype) error{RestrictedInPureEval} {

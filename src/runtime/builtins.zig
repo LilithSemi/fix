@@ -12,7 +12,6 @@ const InternTable = @import("intern.zig").InternTable;
 const heap_mod = @import("heap.zig");
 const ObjectHeap = heap_mod.ObjectHeap;
 const AttrEntry = heap_mod.AttrEntry;
-const Thunk = @import("thunk.zig").Thunk;
 const Value = @import("value.zig").Value;
 
 pub const NixPathEntry = struct {
@@ -146,11 +145,6 @@ pub const BuiltinId = enum(u16) {
     /// "" — e.g. ".git"/".hg" to drop the VCS dir). See fetch.zig.
     compute_nar_hash = 112,
     warn = 113,
-    /// Internal: force-time pure-eval guard. Backs `builtins.currentSystem` /
-    /// `currentTime` — returns its single argument (the constant) in impure
-    /// eval, or raises `RestrictedInPureEval` under pure eval. Seeded as a thunk
-    /// so the check happens on the forcing VM's policy. Arg: (constant value).
-    pure_guarded = 114,
     /// Internal: raise the shallow-history error on force. Backs `revCount`
     /// when the repository's history is truncated but `shallow = true` was not
     /// passed, so the error surfaces only if `revCount` is used, as in Nix.
@@ -287,7 +281,6 @@ pub fn publicName(id: BuiltinId) ?[]const u8 {
         .constantValue,
         .resolve_flake_node,
         .compute_nar_hash,
-        .pure_guarded,
         .shallow_rev_count,
         .foldlMap,
         .foldlGenList,
@@ -487,7 +480,6 @@ pub fn arity(id: BuiltinId) u8 {
         .flakeRefToString,
         .break_,
         .constantValue,
-        .pure_guarded,
         .floor,
         .ceil,
         .baseNameOf,
@@ -566,7 +558,9 @@ pub fn arity(id: BuiltinId) u8 {
     };
 }
 
-pub fn buildAttrSet(intern: *InternTable, heap: *ObjectHeap, nix_path: []const NixPathEntry, store_dir: []const u8) !Value {
+/// `pure` leaves out `currentSystem` and `currentTime`, as Nix does in pure
+/// evaluation mode.
+pub fn buildAttrSet(intern: *InternTable, heap: *ObjectHeap, nix_path: []const NixPathEntry, store_dir: []const u8, pure: bool) !Value {
     var entries: std.ArrayListUnmanaged(AttrEntry) = .empty;
     defer entries.deinit(heap.allocator);
     try entries.ensureTotalCapacity(heap.allocator, public_builtin_count + constant_bindings.len + 1);
@@ -586,17 +580,13 @@ pub fn buildAttrSet(intern: *InternTable, heap: *ObjectHeap, nix_path: []const N
         .name = try intern.intern("storeDir"),
         .value = Value.string(try intern.intern(store_dir)),
     });
-    // `currentSystem` / `currentTime` are impure: wrapped in a force-time guard
-    // that raises `RestrictedInPureEval` under pure eval (a flake must take
-    // `system` explicitly), and otherwise resolves to the constant.
-    entries.appendAssumeCapacity(.{
-        .name = try intern.intern("currentSystem"),
-        .value = try pureGuardedThunk(heap, Value.string(try intern.intern(hostSystemName()))),
-    });
-    entries.appendAssumeCapacity(.{
-        .name = try intern.intern("currentTime"),
-        .value = try pureGuardedThunk(heap, Value.int(0)),
-    });
+    if (!pure) {
+        entries.appendAssumeCapacity(.{
+            .name = try intern.intern("currentSystem"),
+            .value = Value.string(try intern.intern(hostSystemName())),
+        });
+        entries.appendAssumeCapacity(.{ .name = try intern.intern("currentTime"), .value = Value.int(0) });
+    }
     entries.appendAssumeCapacity(.{
         .name = try intern.intern("nixVersion"),
         .value = Value.string(try intern.intern(nix_compat_version)),
@@ -619,13 +609,6 @@ pub fn buildAttrSet(intern: *InternTable, heap: *ObjectHeap, nix_path: []const N
     const attr_range = try heap.prepareAttrsRange(entries.items);
     const self_id = heap.commitObjectSlot(self_slot, heap_mod.Object.initAttrs(attr_range, .none));
     return Value.attrs(self_id);
-}
-
-/// A thunk that resolves through the `pure_guarded` builtin, so forcing it runs
-/// the pure-eval check against the forcing VM's policy (see `BuiltinId`).
-fn pureGuardedThunk(heap: *ObjectHeap, value: Value) !Value {
-    const closure = Value.builtinClosure(try heap.addBuiltinClosure(@backingInt(BuiltinId.pure_guarded), &.{value}));
-    return Value.thunk(try heap.addThunk(Thunk.init(closure)));
 }
 
 fn builtinEntry(intern: *InternTable, builtin_name: []const u8, id: BuiltinId) !AttrEntry {

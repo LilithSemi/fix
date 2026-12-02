@@ -1119,14 +1119,14 @@ test "pure evaluation sandboxes env, out-of-tree reads, search paths, and unlock
     try std.testing.expectEqualStrings("INSIDE", ev.intern.get(in_val.asInternId()));
     try std.testing.expectError(error.RestrictedInPureEval, ev.evaluate("builtins.readFile \"/etc/hostname\""));
 
-    // currentSystem / currentTime are unavailable in pure eval.
-    try std.testing.expectError(error.RestrictedInPureEval, ev.evaluate("builtins.currentSystem"));
-    try std.testing.expectError(error.RestrictedInPureEval, ev.evaluate("builtins.currentTime"));
+    // currentSystem / currentTime are absent from `builtins` in pure eval.
+    try std.testing.expectError(error.MissingAttribute, ev.evaluate("builtins.currentSystem"));
+    try std.testing.expectError(error.MissingAttribute, ev.evaluate("builtins.currentTime"));
 
     // Search-path lookups and unlocked fetches are forbidden — but the
     // synthetic corepkgs `<nix/fetchurl.nix>` stays importable (it resolves to
     // embedded source, not a search-path entry or an on-disk read).
-    try std.testing.expectError(error.RestrictedInPureEval, ev.evaluate("builtins.findFile builtins.nixPath \"nixpkgs\""));
+    try std.testing.expectError(error.NixThrow, ev.evaluate("builtins.findFile builtins.nixPath \"nixpkgs\""));
     const fetchurl_fn = try ev.evaluate("builtins.isFunction (import <nix/fetchurl.nix>)");
     try std.testing.expect(fetchurl_fn.asBool());
     try std.testing.expectError(
@@ -1140,6 +1140,39 @@ test "pure evaluation sandboxes env, out-of-tree reads, search paths, and unlock
     if (ev.evaluate("builtins.readFile \"/no/such/file/here\"")) |_| {} else |err| {
         try std.testing.expect(err != error.RestrictedInPureEval);
     }
+}
+
+test "pure evaluation hides currentSystem and currentTime from builtins" {
+    var ev = try Engine.init(std.testing.allocator, .{ .worker_count = 0 });
+    defer ev.deinit();
+    ev.setFileIo(std.testing.io);
+
+    const impure = try ev.evaluate("builtins ? currentSystem && builtins ? currentTime");
+    try std.testing.expect(impure.asBool());
+
+    try ev.setPureEval(true, &.{});
+    const has = try ev.evaluate("builtins ? currentSystem || builtins ? currentTime");
+    try std.testing.expect(!has.asBool());
+    const fallback = try ev.evaluate("builtins.currentSystem or \"x\"");
+    try std.testing.expectEqualStrings("x", ev.intern.get(fallback.asInternId()));
+    const listed = try ev.evaluate("builtins.elem \"currentSystem\" (builtins.attrNames builtins)");
+    try std.testing.expect(!listed.asBool());
+    const others = try ev.evaluate("builtins ? nixVersion && builtins ? getEnv");
+    try std.testing.expect(others.asBool());
+
+    try ev.setPureEval(false, &.{});
+    const again = try ev.evaluate("builtins ? currentSystem");
+    try std.testing.expect(again.asBool());
+}
+
+test "pure evaluation search path lookup is caught by tryEval" {
+    var ev = try Engine.init(std.testing.allocator, .{ .worker_count = 0 });
+    defer ev.deinit();
+    ev.setFileIo(std.testing.io);
+    try ev.setPureEval(true, &.{});
+
+    const result = try ev.evaluate("(builtins.tryEval (toString <nixpkgs-overlays>)).success");
+    try std.testing.expect(!result.asBool());
 }
 
 test "flake builtins are gated on the flakes experimental feature" {

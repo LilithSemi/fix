@@ -189,6 +189,11 @@ All notable changes to `fix` are documented in this file.
 - `builtins.match` and `builtins.split` accept the POSIX bracket classes
   `blank`, `cntrl`, `graph`, `print`, `punct` and `xdigit` instead of failing
   with `InvalidRegex`.
+- In pure evaluation, `builtins.currentSystem` and `builtins.currentTime` are
+  absent from `builtins`, as in Nix: `builtins ? currentSystem` is false and
+  `builtins.currentSystem or "x"` gives `"x"`.
+- In pure evaluation, a `<name>` lookup throws a catchable error, so
+  `builtins.tryEval (toString <nixpkgs-overlays>)` returns `success = false`.
 - A `let` whose bindings had an eager-elision-eligible RHS chain could
   false-blackhole with `RecursiveThunk` when an earlier binding transitively
   forced a not-yet-initialized later one (`let l = r + 1; p = l + 2; r = 5 +
