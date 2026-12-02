@@ -186,6 +186,9 @@ All notable changes to `fix` are documented in this file.
   larger than 4 KiB (64 KiB pages on some aarch64 Linux kernels). The image
   now lays out its sections with the real page size and records it in the
   header, and an image from a host with a different page size is ignored.
+- `builtins.match` and `builtins.split` accept the POSIX bracket classes
+  `blank`, `cntrl`, `graph`, `print`, `punct` and `xdigit` instead of failing
+  with `InvalidRegex`.
 - A `let` whose bindings had an eager-elision-eligible RHS chain could
   false-blackhole with `RecursiveThunk` when an earlier binding transitively
   forced a not-yet-initialized later one (`let l = r + 1; p = l + 2; r = 5 +

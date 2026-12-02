@@ -470,6 +470,28 @@ test "evaluate version parsing builtins" {
     try std.testing.expectEqualStrings("\"1.2pre3\"", drv);
 }
 
+test "evaluate regex posix classes" {
+    const cntrl = try renderForTest("builtins.match \"[[:cntrl:]]\" \"\\n\"");
+    defer std.testing.allocator.free(cntrl);
+    try std.testing.expectEqualStrings("[ ]", cntrl);
+
+    const punct = try renderForTest("builtins.match \"[[:punct:]]+\" \"a!\"");
+    defer std.testing.allocator.free(punct);
+    try std.testing.expectEqualStrings("null", punct);
+
+    const blank = try renderForTest("builtins.split \"[[:blank:]]+\" \"a \\tb\"");
+    defer std.testing.allocator.free(blank);
+    try std.testing.expectEqualStrings("[ \"a\" [ ] \"b\" ]", blank);
+
+    const negated = try renderForTest("builtins.match \"[^[:punct:]]+\" \"ab 1\"");
+    defer std.testing.allocator.free(negated);
+    try std.testing.expectEqualStrings("[ ]", negated);
+
+    const mixed = try renderForTest("builtins.match \"([[:alpha:]0-9_]+)[[:xdigit:]][[:graph:]][[:print:]]\" \"ab_9F-x\"");
+    defer std.testing.allocator.free(mixed);
+    try std.testing.expectEqualStrings("[ \"ab_9\" ]", mixed);
+}
+
 test "evaluate regex builtins" {
     const matched = try renderForTest("builtins.match \"(.*)e?abi.*\" \"gnueabihf\"");
     defer std.testing.allocator.free(matched);

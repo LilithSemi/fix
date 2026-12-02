@@ -323,6 +323,52 @@ test "regex supports posix classes alternation and search" {
     try expectMatchCaptures("^$|^[[:alnum:]]([[:alnum:]_-]{0,61}[[:alnum:]])?$", "", &.{null});
 }
 
+test "regex supports every posix class" {
+    const cases = [_]struct { class: []const u8, yes: []const u8, no: []const u8 }{
+        .{ .class = "alnum", .yes = "aZ9", .no = "_ \x00" },
+        .{ .class = "alpha", .yes = "aZ", .no = "9_" },
+        .{ .class = "blank", .yes = " \t", .no = "\n\x0b\x0c\ra" },
+        .{ .class = "cntrl", .yes = "\x00\x1f\x7f\n", .no = " a~" },
+        .{ .class = "digit", .yes = "09", .no = "aF" },
+        .{ .class = "graph", .yes = "!a~", .no = " \x7f\x00" },
+        .{ .class = "lower", .yes = "az", .no = "AZ9" },
+        .{ .class = "print", .yes = " a~", .no = "\x1f\x7f\n" },
+        .{ .class = "punct", .yes = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", .no = "az09 \t\x7f" },
+        .{ .class = "space", .yes = " \t\n\x0b\x0c\r", .no = "a_\x00" },
+        .{ .class = "upper", .yes = "AZ", .no = "az9" },
+        .{ .class = "xdigit", .yes = "09afAF", .no = "gG_ " },
+    };
+    for (cases) |case| {
+        const src = try std.fmt.allocPrint(std.testing.allocator, "[[:{s}:]]", .{case.class});
+        defer std.testing.allocator.free(src);
+        var pattern = try Pattern.compile(std.testing.allocator, src);
+        defer pattern.deinit();
+        for (case.yes) |c| {
+            const m = (try pattern.matchFull(std.testing.allocator, &.{c})) orelse return error.TestExpectedMatch;
+            m.deinit(std.testing.allocator);
+        }
+        for (case.no) |c| {
+            try std.testing.expect((try pattern.matchFull(std.testing.allocator, &.{c})) == null);
+        }
+    }
+}
+
+test "regex posix classes negate and mix with ranges" {
+    var negated = try Pattern.compile(std.testing.allocator, "[^[:punct:]]+");
+    defer negated.deinit();
+    const ok = (try negated.matchFull(std.testing.allocator, "ab 12")).?;
+    ok.deinit(std.testing.allocator);
+    try std.testing.expect((try negated.matchFull(std.testing.allocator, "a!b")) == null);
+
+    var mixed = try Pattern.compile(std.testing.allocator, "[[:alpha:]0-9_]+");
+    defer mixed.deinit();
+    const m = (try mixed.matchFull(std.testing.allocator, "ab_9Z")).?;
+    m.deinit(std.testing.allocator);
+    try std.testing.expect((try mixed.matchFull(std.testing.allocator, "ab-")) == null);
+
+    try std.testing.expectError(error.InvalidRegex, Pattern.compile(std.testing.allocator, "[[:bogus:]]"));
+}
+
 // POSIX bracket expressions treat `\` as a literal member. The class `[\-]`
 // therefore matches both backslash and hyphen — matching Nix `builtins.match`
 // and the nixpkgs `unitNameType` pattern, which must accept unit names that
