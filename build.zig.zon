@@ -9,8 +9,8 @@
             .hash = "zurl-0.1.0-eM4POUgfkADfHt2x-kOKhy8Cuq6TPv_ANKZSxM1VPYRR",
         },
         .ziggit = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/ziggit#69d52cf2dc0da8f962b716d4f8cb025a1b061e64",
-            .hash = "ziggit-0.1.0-KYLpgcpLFAAcw45jpcx2gU-Wel_w8AWcuvy0-n55XZ3y",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/ziggit#c46e1d68cbb6dfddb859d77b7e44245b9034e7c3",
+            .hash = "ziggit-0.1.0-KYLpgXeDHQD8jhXFI_8qBa7EzRj6CmwZ-w2nBF6UcFGT",
         },
     },
     .paths = .{

@@ -35,7 +35,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   zigDeps = zig.fetchDeps {
     inherit (finalAttrs) pname version src;
-    hash = "sha256-1aU69FTT1qEaY8qJYXE6F9hyjYeq4Akl3lnh3WYbUOA=";
+    hash = "sha256-qBOT9Lo70kJK8OupGU7hul6Q0DDUqiIoWOONyb7RHyo=";
   };
 
   postConfigure = ''
