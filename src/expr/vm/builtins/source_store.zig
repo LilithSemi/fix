@@ -13,6 +13,7 @@ const source_paths = @import("store").realization.source_path;
 const strings = @import("strings.zig");
 const vm_strings = @import("../strings.zig");
 const string_context = @import("string_context.zig");
+const purity = @import("purity.zig");
 const vm_force = @import("../force.zig");
 const vm_closures = @import("../closures.zig");
 const vm_trace = @import("../trace.zig");
@@ -112,6 +113,7 @@ pub fn builtinFilterSource(self: *VM, pred_arg: Value, path_arg: Value) !Value {
     const root_arg = try pathArg(self, path_arg);
     const root = try self.allocator.dupe(u8, root_arg);
     defer self.allocator.free(root);
+    try purity.enforceReadPath(self, root);
 
     const Context = struct {
         vm: @TypeOf(self),

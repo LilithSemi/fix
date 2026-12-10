@@ -28,16 +28,35 @@ fn under(path: []const u8, root: []const u8) bool {
     return path.len == r.len or path[r.len] == '/';
 }
 
+fn hasDotSegment(path: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return true;
+    }
+    return false;
+}
+
 /// In pure eval, confine filesystem reads (`readFile`/`readDir`/`pathExists`/
 /// `import`/…) to the store, the flake's own source tree(s), and the synthetic
 /// corepkgs sources (`import <nix/fetchurl.nix>` is pure — there is no on-disk
-/// file to confine).
+/// file to confine). `.` and `..` segments are resolved before the root test,
+/// the same way the file cache resolves them, so `<root>/../x` is not under
+/// `<root>`.
 pub fn enforceReadPath(self: *VM, path: []const u8) !void {
     if (!self.policy.pure_eval) return;
-    if (under(path, self.realization.store_dir)) return;
     if (corepkgs.source(path) != null) return;
-    for (self.policy.allowed_path_roots) |root| if (under(path, root)) return;
+    if (std.fs.path.isAbsolute(path) and hasDotSegment(path)) {
+        const resolved = std.fs.path.resolve(self.allocator, &.{path}) catch return error.OutOfMemory;
+        defer self.allocator.free(resolved);
+        if (allowedPath(self, resolved)) return;
+    } else if (allowedPath(self, path)) return;
     return restrict(self, "access to absolute path '{s}' is forbidden in pure evaluation mode (use --impure to allow)", .{path});
+}
+
+fn allowedPath(self: *const VM, path: []const u8) bool {
+    if (under(path, self.realization.store_dir)) return true;
+    for (self.policy.allowed_path_roots) |root| if (under(path, root)) return true;
+    return false;
 }
 
 /// In pure eval, `<name>` / NIX_PATH search-path lookups are forbidden (a flake
@@ -63,6 +82,15 @@ pub fn attrsHaveLock(self: *VM, attrs: Value) bool {
         if ((self.heap.getAttrValueOpt(attrs.asObjectId(), id) catch null) != null) return true;
     }
     return false;
+}
+
+/// In pure eval, a tree that carries a `narHash` lock must hash to it. An empty
+/// `actual` means the hash was not computed (plain eval defers it), so the lock
+/// is not checked.
+pub fn enforceLockedNarHash(self: *VM, locked: []const u8, actual: []const u8) !void {
+    if (!self.policy.pure_eval or actual.len == 0) return;
+    if (std.mem.eql(u8, locked, actual)) return;
+    return restrict(self, "path input NAR hash mismatch: lock '{s}' but content is '{s}'", .{ locked, actual });
 }
 
 /// Reject an unlocked fetch in pure eval. `locked` is whether the caller has

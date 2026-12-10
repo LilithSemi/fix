@@ -14,6 +14,7 @@ const nix_hash = @import("runtime").hash;
 const strings = @import("strings.zig");
 const string_context = @import("string_context.zig");
 const source_store = @import("source_store.zig");
+const purity = @import("purity.zig");
 const vm_force = @import("../force.zig");
 const vm_trace = @import("../trace.zig");
 const vm_strings = @import("../strings.zig");
@@ -135,6 +136,7 @@ pub fn builtinPath(self: *VM, arg: Value) !Value {
     // the function; the store path this becomes is interned downstream anyway.
     const path = self.intern.get(try self.intern.intern(try vm_strings.stringBytes(self, path_like)));
     if (!std.fs.path.isAbsolute(path)) return error.RelativePath;
+    try purity.enforceReadPath(self, path);
 
     const name_value = try optionalAttr(self, attrs_id, "name");
     var store_name = path_ops.baseName(path);

@@ -97,6 +97,7 @@ fn fetchTreeImpl(self: *VM, arg: Value, fetch_tree_defaults: bool) !Value {
     const attrs = try vm_force.forceValue(self, arg);
     if (attrs.isPath()) {
         const path = self.intern.get(attrs.asInternId());
+        try purity.enforceReadPath(self, path);
         if (try adoptStorePath(self, path, null, fetch.sourceLastModified(self, path))) |adopted| return adopted;
         const out = try ingestFetchedTree(self, path, path_ops.baseName(path), "", null);
         defer out.deinit(self.allocator);
@@ -126,9 +127,11 @@ fn fetchTreeImpl(self: *VM, arg: Value, fetch_tree_defaults: bool) !Value {
         const last_modified = (try optionalIntAttr(self, attrs_id, "lastModified")) orelse fetch.sourceLastModified(self, path);
         const locked_hash = try optionalStringAttr(self, attrs_id, "narHash");
         defer if (locked_hash) |h| self.allocator.free(h);
+        try purity.enforceReadPath(self, path);
         if (try adoptStorePath(self, path, locked_hash, last_modified)) |adopted| return adopted;
         const out = try ingestFetchedTree(self, path, path_ops.baseName(path), "", null);
         defer out.deinit(self.allocator);
+        if (locked_hash) |locked| try purity.enforceLockedNarHash(self, locked, out.nar_hash);
         return pathTreeValue(self, out.out_path, out.nar_hash, last_modified);
     }
 

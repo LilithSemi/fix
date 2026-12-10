@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const sync = @import("base").sync;
+const file_io = @import("base").file_io;
 const vma = @import("runtime").mem_tag.vma;
 
 pub const FileCache = struct {
@@ -35,6 +36,11 @@ pub const FileCache = struct {
     retired_contents: std.ArrayListUnmanaged(ImmutableBytes) = .empty,
     retired_listings: std.ArrayListUnmanaged(DirListing) = .empty,
     retired_mu: sync.BlockingMutex = .{},
+    /// When set, every path under one of these roots is reached through
+    /// directory handles that follow no symlink, and a symlink on the way is
+    /// refused with `error.RestrictedInPureEval`. Paths under no root are
+    /// opened as given. The caller keeps the slices alive.
+    confine_roots: ?[]const []const u8 = null,
 
     const max_read_bytes = 128 * 1024 * 1024;
 
@@ -229,6 +235,162 @@ pub const FileCache = struct {
         }
     }
 
+    const Located = struct {
+        dir: std.Io.Dir,
+        confined: bool,
+        /// The name inside `dir`. A walked name is copied here because the
+        /// link target text it came from is freed when the walk returns.
+        borrowed: []const u8 = "",
+        name_buf: [255]u8 = undefined,
+        name_len: usize = 0,
+
+        fn leaf(self: *const Located) []const u8 {
+            return if (self.confined) self.name_buf[0..self.name_len] else self.borrowed;
+        }
+
+        fn close(self: Located, io: std.Io) void {
+            if (self.confined) self.dir.close(io);
+        }
+    };
+
+    /// Turns a symlink hit on a no-follow open into a refusal. The open has
+    /// already failed, so this only picks the error to report.
+    fn refuseSymlink(dir: std.Io.Dir, io: std.Io, name: []const u8, err: anyerror) anyerror {
+        switch (err) {
+            error.SymLinkLoop, error.NotDir => {
+                const stat = dir.statFile(io, name, .{ .follow_symlinks = false }) catch return err;
+                if (stat.kind == .sym_link) return error.RestrictedInPureEval;
+            },
+            else => {},
+        }
+        return err;
+    }
+
+    /// The directory handle that holds `path` and the name of `path` inside it.
+    /// Under a confine root, the handle is reached from the root one component
+    /// at a time with no symlink followed by the kernel. A symlink on the way is
+    /// read and its target walked from the same handle, so the root bounds every
+    /// step. The root itself is configuration and is opened as given.
+    /// `follow_last` also resolves a symlink in the final component.
+    fn locate(self: *FileCache, io: std.Io, path: []const u8, follow_last: bool) !Located {
+        const roots = self.confine_roots orelse return .{ .dir = std.Io.Dir.cwd(), .borrowed = path, .confined = false };
+        for (roots) |root| {
+            const base = if (root.len > 1 and root[root.len - 1] == '/') root[0 .. root.len - 1] else root;
+            if (base.len == 0 or !std.mem.startsWith(u8, path, base)) continue;
+            if (path.len != base.len and path[base.len] != '/') continue;
+            return self.walkBeneath(io, base, path[base.len..], follow_last);
+        }
+        return .{ .dir = std.Io.Dir.cwd(), .borrowed = path, .confined = false };
+    }
+
+    const max_symlink_hops = 40;
+
+    fn walkBeneath(self: *FileCache, io: std.Io, base: []const u8, rest: []const u8, follow_last: bool) !Located {
+        const gpa = self.allocator;
+        // `dirs[0]` is the root. `queue` holds the components still to walk,
+        // last one first. `targets` owns the text of every link target read.
+        var dirs: std.ArrayListUnmanaged(std.Io.Dir) = .empty;
+        defer {
+            for (dirs.items) |d| d.close(io);
+            dirs.deinit(gpa);
+        }
+        var queue: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer queue.deinit(gpa);
+        var targets: std.ArrayListUnmanaged([]u8) = .empty;
+        defer {
+            for (targets.items) |t| gpa.free(t);
+            targets.deinit(gpa);
+        }
+
+        try dirs.append(gpa, try std.Io.Dir.openDirAbsolute(io, base, .{}));
+        try pushComponents(gpa, &queue, rest);
+
+        var hops: usize = 0;
+        var leaf: []const u8 = ".";
+        while (queue.pop()) |name| {
+            if (name.len == 0 or std.mem.eql(u8, name, ".")) continue;
+            if (std.mem.eql(u8, name, "..")) {
+                if (dirs.items.len > 1) dirs.pop().?.close(io);
+                continue;
+            }
+            const top = dirs.items[dirs.items.len - 1];
+            const last = queue.items.len == 0;
+            if (last and !follow_last) {
+                leaf = name;
+                break;
+            }
+            const stat = top.statFile(io, name, .{ .follow_symlinks = false }) catch |err| {
+                if (last and err == error.FileNotFound) {
+                    leaf = name;
+                    break;
+                }
+                return err;
+            };
+            if (stat.kind == .sym_link) {
+                hops += 1;
+                if (hops > max_symlink_hops) return error.SymLinkLoop;
+                var buffer: [std.fs.max_path_bytes]u8 = undefined;
+                const len = try top.readLink(io, name, &buffer);
+                try targets.ensureUnusedCapacity(gpa, 1);
+                const target = try gpa.dupe(u8, buffer[0..len]);
+                targets.appendAssumeCapacity(target);
+                var walk: []const u8 = target;
+                if (std.fs.path.isAbsolute(target)) {
+                    if (!std.mem.startsWith(u8, target, base) or
+                        (target.len != base.len and target[base.len] != '/')) return error.RestrictedInPureEval;
+                    while (dirs.items.len > 1) dirs.pop().?.close(io);
+                    walk = target[base.len..];
+                }
+                try pushComponents(gpa, &queue, walk);
+                continue;
+            }
+            if (last) {
+                leaf = name;
+                break;
+            }
+            const next = top.openDir(io, name, .{ .follow_symlinks = false }) catch |err|
+                return refuseSymlink(top, io, name, err);
+            try dirs.append(gpa, next);
+        }
+        // The returned handle is the last one on the stack; the others close.
+        if (leaf.len > 255) return error.NameTooLong;
+        var located: Located = .{ .dir = dirs.pop().?, .confined = true, .name_len = leaf.len };
+        @memcpy(located.name_buf[0..leaf.len], leaf);
+        return located;
+    }
+
+    fn pushComponents(gpa: std.mem.Allocator, queue: *std.ArrayListUnmanaged([]const u8), text: []const u8) !void {
+        var parts = std.mem.splitBackwardsScalar(u8, text, '/');
+        while (parts.next()) |part| try queue.append(gpa, part);
+    }
+
+    /// `lstat` of `path`.
+    fn lstat(self: *FileCache, io: std.Io, path: []const u8) !std.Io.File.Stat {
+        var located = try self.locate(io, path, false);
+        defer located.close(io);
+        return located.dir.statFile(io, located.leaf(), .{ .follow_symlinks = false });
+    }
+
+    /// `stat` of `path`, following a final symlink.
+    fn statFollowing(self: *FileCache, io: std.Io, path: []const u8) !std.Io.File.Stat {
+        var located = try self.locate(io, path, true);
+        defer located.close(io);
+        return located.dir.statFile(io, located.leaf(), .{ .follow_symlinks = !located.confined });
+    }
+
+    fn readBytes(self: *FileCache, io: std.Io, path: []const u8) ![]u8 {
+        var located = try self.locate(io, path, true);
+        defer located.close(io);
+        return file_io.readFileAllocOptions(
+            located.dir,
+            io,
+            located.leaf(),
+            self.allocator,
+            .limited(max_read_bytes),
+            !located.confined,
+        ) catch |err| return if (located.confined) refuseSymlink(located.dir, io, located.leaf(), err) else err;
+    }
+
     /// The canonical key `path` is cached (and observed) under.
     pub fn canonicalKey(self: *FileCache, path: []const u8) ![]u8 {
         return self.canonicalPath(path);
@@ -254,7 +416,7 @@ pub const FileCache = struct {
         // lstat-based existence (matching Nix): the final path component exists
         // even if it is a broken symlink, and a trailing `/`/`/.` on a
         // non-directory does not exist.
-        const stat = std.Io.Dir.cwd().statFile(io, entry.path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        const stat = self.lstat(io, entry.path) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => {
                 entry.exists_known = true;
                 entry.exists = false;
@@ -294,7 +456,8 @@ pub const FileCache = struct {
             }
         }
         const io = self.io orelse return error.FileIoUnavailable;
-        const stat = std.Io.Dir.cwd().statFile(io, entry.path, .{ .follow_symlinks = true }) catch {
+        const stat = self.statFollowing(io, entry.path) catch |err| {
+            if (err == error.RestrictedInPureEval) return err;
             entry.is_dir_following = false;
             return false;
         };
@@ -310,7 +473,9 @@ pub const FileCache = struct {
     /// would). `path` must be absolute (store paths always are).
     pub fn existsUncached(self: *FileCache, path: []const u8) !bool {
         const io = self.io orelse return error.FileIoUnavailable;
-        std.Io.Dir.accessAbsolute(io, path, .{}) catch |err| switch (err) {
+        var located = try self.locate(io, path, true);
+        defer located.close(io);
+        located.dir.access(io, located.leaf(), .{}) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => return err,
         };
@@ -335,13 +500,7 @@ pub const FileCache = struct {
         // lifetime — big ones (≥64 KB) get their own bucket.
         const prev_tag = vma.setAllocTag(.file_cache);
         defer _ = vma.setAllocTag(prev_tag);
-        const contents = @import("base").file_io.readFileAllocFast(
-            std.Io.Dir.cwd(),
-            io,
-            entry.path,
-            self.allocator,
-            .limited(max_read_bytes),
-        ) catch |err| {
+        const contents = self.readBytes(io, entry.path) catch |err| {
             if (err == error.IsDir) {
                 entry.exists_known = true;
                 entry.exists = true;
@@ -373,7 +532,12 @@ pub const FileCache = struct {
 
         const entry = try self.entryFor(path);
         entry.mu.lock();
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = entry.path, .data = data }) catch |err| {
+        var located = self.locate(io, entry.path, true) catch |err| {
+            entry.mu.unlock();
+            return err;
+        };
+        defer located.close(io);
+        located.dir.writeFile(io, .{ .sub_path = located.leaf(), .data = data }) catch |err| {
             entry.mu.unlock();
             return err;
         };
@@ -408,13 +572,7 @@ pub const FileCache = struct {
         const io = self.io orelse return error.FileIoUnavailable;
         const prev_tag = vma.setAllocTag(.file_cache);
         defer _ = vma.setAllocTag(prev_tag);
-        const owned = @import("base").file_io.readFileAllocFast(
-            std.Io.Dir.cwd(),
-            io,
-            entry.path,
-            self.allocator,
-            .limited(max_read_bytes),
-        ) catch |err| {
+        const owned = self.readBytes(io, entry.path) catch |err| {
             if (err == error.IsDir) {
                 entry.exists_known = true;
                 entry.exists = true;
@@ -463,7 +621,7 @@ pub const FileCache = struct {
         if (entry.kind) |kind| return kind;
 
         const io = self.io orelse return error.FileIoUnavailable;
-        const stat = std.Io.Dir.cwd().statFile(io, entry.path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        const stat = self.lstat(io, entry.path) catch |err| switch (err) {
             error.FileNotFound => {
                 entry.exists_known = true;
                 entry.exists = false;
@@ -492,7 +650,7 @@ pub const FileCache = struct {
     fn isExecutableImpl(self: *FileCache, path: []const u8) !bool {
         const entry = try self.entryFor(path);
         const io = self.io orelse return error.FileIoUnavailable;
-        const stat = try std.Io.Dir.cwd().statFile(io, entry.path, .{ .follow_symlinks = false });
+        const stat = try self.lstat(io, entry.path);
         return @TypeOf(stat.permissions).has_executable_bit and stat.permissions.toMode() & 0o111 != 0;
     }
 
@@ -510,7 +668,9 @@ pub const FileCache = struct {
         const entry = try self.entryFor(path);
         const io = self.io orelse return error.FileIoUnavailable;
         var buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const len = try std.Io.Dir.readLinkAbsolute(io, entry.path, &buffer);
+        var located = try self.locate(io, entry.path, false);
+        defer located.close(io);
+        const len = try located.dir.readLink(io, located.leaf(), &buffer);
         return self.allocator.dupe(u8, buffer[0..len]);
     }
 
@@ -537,7 +697,10 @@ pub const FileCache = struct {
         if (cold) |c| c.* = true;
 
         const io = self.io orelse return error.FileIoUnavailable;
-        var dir = try std.Io.Dir.cwd().openDir(io, entry.path, .{ .iterate = true });
+        var located = try self.locate(io, entry.path, true);
+        defer located.close(io);
+        var dir = located.dir.openDir(io, located.leaf(), .{ .iterate = true, .follow_symlinks = !located.confined }) catch |err|
+            return if (located.confined) refuseSymlink(located.dir, io, located.leaf(), err) else err;
         defer dir.close(io);
 
         const RawSpan = struct { off: usize, len: usize, kind: FileKind };
@@ -911,4 +1074,108 @@ test "FileCache writeFile replaces cached bytes and invalidates parent listing" 
     for (try cache.readDir(root)) |*entry| {
         try testing.expectEqual(FileCache.no_intern_id, entry.intern_id.load(.monotonic));
     }
+}
+
+const ConfineFixture = struct {
+    outside: std.testing.TmpDir,
+    root: std.testing.TmpDir,
+    outside_path: []u8,
+    root_path: []u8,
+    roots: [1][]const u8,
+    cache: FileCache,
+
+    fn init(self: *ConfineFixture) !void {
+        const io = std.testing.io;
+        self.outside = std.testing.tmpDir(.{});
+        self.root = std.testing.tmpDir(.{});
+        var outside_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        self.outside_path = try std.testing.allocator.dupe(u8, outside_buf[0..try self.outside.dir.realPath(io, &outside_buf)]);
+        self.root_path = try std.testing.allocator.dupe(u8, root_buf[0..try self.root.dir.realPath(io, &root_buf)]);
+        self.cache = FileCache.init(std.testing.allocator);
+        self.cache.setIo(io);
+        self.roots = .{self.root_path};
+        self.cache.confine_roots = &self.roots;
+    }
+
+    fn deinit(self: *ConfineFixture) void {
+        self.cache.deinit();
+        std.testing.allocator.free(self.outside_path);
+        std.testing.allocator.free(self.root_path);
+        self.root.cleanup();
+        self.outside.cleanup();
+    }
+
+    fn inRoot(self: *ConfineFixture, comptime fmt: []const u8, args: anytype) ![]u8 {
+        const tail = try std.fmt.allocPrint(std.testing.allocator, fmt, args);
+        defer std.testing.allocator.free(tail);
+        return std.fmt.allocPrint(std.testing.allocator, "{s}/{s}", .{ self.root_path, tail });
+    }
+};
+
+test "FileCache under a confine root follows a symlink that stays inside the root" {
+    const io = std.testing.io;
+    var fx: ConfineFixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.root.dir.createDir(io, "sub", .default_dir);
+    try fx.root.dir.writeFile(io, .{ .sub_path = "sub/file", .data = "inside" });
+    try fx.root.dir.symLink(io, "sub", "relative", .{});
+    try fx.root.dir.symLink(io, "sub/file", "to-file", .{});
+    try fx.root.dir.symLink(io, "../sub/file", "sub/up", .{});
+    const absolute_target = try fx.inRoot("sub", .{});
+    defer std.testing.allocator.free(absolute_target);
+    try fx.root.dir.symLink(io, absolute_target, "absolute", .{});
+
+    for ([_][]const u8{ "relative/file", "to-file", "absolute/file", "sub/up" }) |name| {
+        const path = try fx.inRoot("{s}", .{name});
+        defer std.testing.allocator.free(path);
+        try std.testing.expectEqualStrings("inside", try fx.cache.readFile(path));
+    }
+    const dir_link = try fx.inRoot("relative", .{});
+    defer std.testing.allocator.free(dir_link);
+    try std.testing.expectEqual(@as(usize, 2), (try fx.cache.readDir(dir_link)).len);
+    try std.testing.expect(try fx.cache.isDirectoryFollowing(dir_link));
+    try std.testing.expectEqual(FileCache.FileKind.symlink, try fx.cache.fileType(dir_link));
+}
+
+test "FileCache under a confine root refuses a symlink that leaves the root" {
+    const io = std.testing.io;
+    var fx: ConfineFixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.outside.dir.writeFile(io, .{ .sub_path = "secret", .data = "s" });
+    try fx.root.dir.symLink(io, fx.outside_path, "link", .{});
+    const secret_target = try std.fmt.allocPrint(std.testing.allocator, "{s}/secret", .{fx.outside_path});
+    defer std.testing.allocator.free(secret_target);
+    try fx.root.dir.symLink(io, secret_target, "file-link", .{});
+    // A relative climb stops at the root, so it cannot reach the outside file.
+    try fx.root.dir.symLink(io, "../../../../../../../../../../secret", "climb", .{});
+
+    const through = try fx.inRoot("link/secret", .{});
+    defer std.testing.allocator.free(through);
+    const file_link = try fx.inRoot("file-link", .{});
+    defer std.testing.allocator.free(file_link);
+    const dir_link = try fx.inRoot("link", .{});
+    defer std.testing.allocator.free(dir_link);
+    const climb = try fx.inRoot("climb", .{});
+    defer std.testing.allocator.free(climb);
+
+    try std.testing.expectError(error.RestrictedInPureEval, fx.cache.readFile(through));
+    try std.testing.expectError(error.RestrictedInPureEval, fx.cache.readFile(file_link));
+    try std.testing.expectError(error.RestrictedInPureEval, fx.cache.readDir(dir_link));
+    try std.testing.expectError(error.FileNotFound, fx.cache.readFile(climb));
+    try std.testing.expectEqual(FileCache.FileKind.symlink, try fx.cache.fileType(dir_link));
+}
+
+test "FileCache under a confine root ends a symlink cycle" {
+    const io = std.testing.io;
+    var fx: ConfineFixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.root.dir.symLink(io, "b", "a", .{});
+    try fx.root.dir.symLink(io, "a", "b", .{});
+    const path = try fx.inRoot("a", .{});
+    defer std.testing.allocator.free(path);
+    try std.testing.expectError(error.SymLinkLoop, fx.cache.readFile(path));
 }

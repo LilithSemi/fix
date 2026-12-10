@@ -4,6 +4,7 @@ const Value = @import("runtime").value.Value;
 const VM = @import("../context.zig").VM;
 const nix_hash = @import("runtime").hash;
 const strings = @import("strings.zig");
+const purity = @import("purity.zig");
 const vm_force = @import("../force.zig");
 const vm_strings = @import("../strings.zig");
 
@@ -25,7 +26,9 @@ pub fn builtinHashString(self: *VM, algorithm_arg: Value, string_arg: Value) !Va
 
 pub fn builtinHashFile(self: *VM, algorithm_arg: Value, path_arg: Value) !Value {
     const algorithm = try stringArg(self, algorithm_arg);
-    const contents = try self.files.readFile(try pathArg(self, path_arg));
+    const path = try pathArg(self, path_arg);
+    try purity.enforceReadPath(self, path);
+    const contents = try self.files.readFile(path);
     const digest = try nix_hash.hashBytes(self.allocator, algorithm, contents);
     defer self.allocator.free(digest);
     return Value.string(try self.intern.intern(digest));
